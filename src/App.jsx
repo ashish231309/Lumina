@@ -38,6 +38,7 @@ import {
   Upload,
   X,
 } from 'lucide-react';
+import { apiRequest } from './api.js';
 
 const SESSIONS_KEY = 'lumina-sessions-v1';
 const ATTACHMENTS_KEY = 'lumina-attachments-v1';
@@ -192,7 +193,8 @@ function formatBytes(bytes = 0) {
 }
 
 function formatTime(timestamp) {
-  const date = new Date(timestamp);
+  // Local demo timestamps are milliseconds; the SQLite API stores Unix seconds.
+  const date = new Date(timestamp < 1000000000000 ? timestamp * 1000 : timestamp);
   const now = new Date();
   if (date.toDateString() === now.toDateString()) {
     return date.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
@@ -379,7 +381,12 @@ function MessageBubble({ message, attachments, onCopy }) {
         </div>
         <div className={`message-bubble ${isUser ? 'user-bubble' : 'assistant-bubble'}`}>
           {message.content && <MessageContent content={message.content} onCopy={onCopy} />}
-          {message.image && (
+          {message.image && (message.imageUrl ? (
+            <div className="generated-image-preview">
+              <img src={message.imageUrl} alt="Generated with FLUX.2" />
+              <p>Generated on your VPS and saved to persistent storage.</p>
+            </div>
+          ) : (
             <div className="generated-image-preview">
               <div className="generated-image-art">
                 <ImageIcon size={30} />
@@ -387,7 +394,7 @@ function MessageBubble({ message, attachments, onCopy }) {
               </div>
               <p>Connect the FLUX.2 image API to generate real images.</p>
             </div>
-          )}
+          ))}
           {messageAttachments.length > 0 && (
             <div className="message-attachments">
               {messageAttachments.map((attachment) => (
@@ -438,7 +445,7 @@ function EmptyChat({ onSuggestion, onCoding, onAttach }) {
   );
 }
 
-function AttachmentLibrary({ attachments, sessions, onDelete, onAdd }) {
+function AttachmentLibrary({ attachments, sessions, onDelete, onAdd, liveMode }) {
   const [query, setQuery] = useState('');
   const filtered = attachments.filter((attachment) =>
     attachment.name.toLowerCase().includes(query.toLowerCase()),
@@ -459,7 +466,7 @@ function AttachmentLibrary({ attachments, sessions, onDelete, onAdd }) {
       </div>
       <div className="storage-card">
         <div className="storage-card-top">
-          <span><HardDrive size={17} /> Local preview storage</span>
+          <span><HardDrive size={17} /> {liveMode ? 'VPS persistent storage' : 'Local preview storage'}</span>
           <strong>{formatBytes(totalSize)}</strong>
         </div>
         <div className="storage-track"><div style={{ width: `${Math.min(100, Math.max(4, totalSize / 10240))}%` }} /></div>
@@ -507,7 +514,7 @@ function AttachmentLibrary({ attachments, sessions, onDelete, onAdd }) {
   );
 }
 
-function Workspace({ session, onUpdateFile, onAddFile }) {
+function Workspace({ session, onUpdateFile, onAddFile, liveMode, onRunTask }) {
   const files = session.workspace?.files || [];
   const [selectedName, setSelectedName] = useState(files[0]?.name || '');
   const [runState, setRunState] = useState('idle');
@@ -528,10 +535,21 @@ function Workspace({ session, onUpdateFile, onAddFile }) {
 
   const selected = files.find((file) => file.name === selectedName) || files[0];
 
-  function runDemoTask() {
+  async function runDemoTask() {
     if (runState === 'running') return;
     setRunState('running');
     setRunOutput('');
+    if (liveMode && onRunTask) {
+      try {
+        const result = await onRunTask(selected?.name);
+        setRunOutput(result.output || 'Task completed without output.');
+      } catch (error) {
+        setRunOutput(error.message);
+      } finally {
+        setRunState('done');
+      }
+      return;
+    }
     runTimerRef.current = window.setTimeout(() => {
       setRunState('done');
       setRunOutput(`Demo run finished for ${selected?.name || 'workspace'}.\n\nNo code was executed in this browser preview. Connect a VPS execution worker for real task runs.`);
@@ -551,7 +569,7 @@ function Workspace({ session, onUpdateFile, onAddFile }) {
             </button>
           ))}
         </div>
-        <div className="workspace-note"><ShieldCheck size={16} /><span>Files stay with this session in the local preview.</span></div>
+        <div className="workspace-note"><ShieldCheck size={16} /><span>{liveMode ? 'Files are stored with this session on the VPS.' : 'Files stay with this session in the local preview.'}</span></div>
       </aside>
       <section className="workspace-editor-panel">
         {selected ? (
@@ -559,10 +577,10 @@ function Workspace({ session, onUpdateFile, onAddFile }) {
             <div className="editor-header">
               <div><FileCode2 size={17} /><strong>{selected.name}</strong></div>
               <div className="editor-actions">
-                <span className="editor-saved"><Check size={14} /> Saved locally</span>
+                <span className="editor-saved"><Check size={14} /> {liveMode ? 'Saved to VPS' : 'Saved locally'}</span>
                 <button type="button" className={`run-button ${runState}`} onClick={runDemoTask} disabled={runState === 'running'}>
                   {runState === 'running' ? <Loader2 size={14} className="spin" /> : <Play size={14} />}
-                  {runState === 'running' ? 'Running demo…' : 'Run demo'}
+                  {runState === 'running' ? 'Running…' : liveMode ? 'Run task' : 'Run demo'}
                 </button>
               </div>
             </div>
@@ -576,10 +594,10 @@ function Workspace({ session, onUpdateFile, onAddFile }) {
             {runState !== 'idle' && (
               <div className="run-output" aria-live="polite">
                 <div className="run-output-header">
-                  <span><Terminal size={14} /> Demo output</span>
+                  <span><Terminal size={14} /> {liveMode ? 'Task output' : 'Demo output'}</span>
                   <button type="button" onClick={() => { setRunState('idle'); setRunOutput(''); }} aria-label="Close demo output"><X size={14} /></button>
                 </div>
-                <pre>{runState === 'running' ? 'Starting demo task…' : runOutput}</pre>
+                <pre>{runState === 'running' ? (liveMode ? 'Starting task…' : 'Starting demo task…') : runOutput}</pre>
               </div>
             )}
           </>
@@ -591,7 +609,7 @@ function Workspace({ session, onUpdateFile, onAddFile }) {
   );
 }
 
-function SettingsModal({ open, onClose, personalization, onPersonalizationChange, memories, onAddMemory, onDeleteMemory, theme, onThemeChange }) {
+function SettingsModal({ open, onClose, personalization, onPersonalizationChange, memories, onAddMemory, onDeleteMemory, theme, onThemeChange, liveMode, backendChecked, onLogout }) {
   const [newMemory, setNewMemory] = useState('');
   if (!open) return null;
 
@@ -650,10 +668,61 @@ function SettingsModal({ open, onClose, personalization, onPersonalizationChange
           <button type="button" className="primary-button" onClick={addMemory} disabled={!personalization || !newMemory.trim()}><Plus size={16} /> Add</button>
         </div>
         <div className="connection-card">
-          <div><span className="connection-status-dot" /><strong>VPS backend</strong><span className="connection-badge">Not connected</span></div>
-          <p>This is a local GUI preview. Live responses require your VPS backend and authenticated connection.</p>
+          <div><span className={`connection-status-dot ${liveMode ? 'connected' : ''}`} /><strong>VPS backend</strong><span className="connection-badge">{liveMode ? 'Connected' : backendChecked ? 'Not connected' : 'Checking…'}</span></div>
+          <p>{liveMode ? 'Live API connected. Ollama and image-provider keys stay on the VPS.' : 'This is a local GUI preview. Live responses require your VPS backend and authenticated connection.'}</p>
+          {liveMode && <button type="button" className="secondary-button" onClick={onLogout}>Sign out</button>}
         </div>
         <div className="modal-footer"><button type="button" className="secondary-button" onClick={onClose}>Done</button></div>
+      </section>
+    </div>
+  );
+}
+
+function LoginScreen({ onLogin }) {
+  const [password, setPassword] = useState('');
+  const [error, setError] = useState('');
+  const [submitting, setSubmitting] = useState(false);
+
+  async function submit(event) {
+    event.preventDefault();
+    if (!password || submitting) return;
+    setSubmitting(true);
+    setError('');
+    try {
+      await apiRequest('/auth/login', { method: 'POST', body: { password }, authEvent: false });
+      await onLogin();
+    } catch (loginError) {
+      setError(loginError.message || 'Could not sign in');
+    } finally {
+      setSubmitting(false);
+    }
+  }
+
+  return (
+    <div className="login-screen">
+      <section className="login-card" aria-labelledby="login-title">
+        <span className="brand-mark"><Sparkles size={22} /></span>
+        <p className="eyebrow">Private workspace</p>
+        <h1 id="login-title">Sign in to Lumina</h1>
+        <p>Enter the VPS password to access chats, files, memories, and coding workspaces.</p>
+        <form onSubmit={submit}>
+          <label htmlFor="vps-password">VPS password</label>
+          <input
+            id="vps-password"
+            type="password"
+            value={password}
+            onChange={(event) => setPassword(event.target.value)}
+            autoComplete="current-password"
+            autoFocus
+            required
+          />
+          {error && <div className="login-error" role="alert">{error}</div>}
+          <button type="submit" className="primary-button" disabled={!password || submitting}>
+            {submitting ? <Loader2 size={16} className="spin" /> : <ShieldCheck size={16} />}
+            {submitting ? 'Signing in…' : 'Sign in'}
+          </button>
+        </form>
+        <small>Your password is sent only to this Lumina server. The session cookie is HTTP-only.</small>
       </section>
     </div>
   );
@@ -684,11 +753,18 @@ export default function App() {
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [deleteTarget, setDeleteTarget] = useState(null);
   const [toast, setToast] = useState(null);
+  const [liveMode, setLiveMode] = useState(false);
+  const [backendChecked, setBackendChecked] = useState(false);
+  const [authRequired, setAuthRequired] = useState(false);
   const fileInputRef = useRef(null);
   const messagesEndRef = useRef(null);
   const activeSessionIdRef = useRef(activeSessionId);
   const timersRef = useRef(new Map());
   const toastTimerRef = useRef(null);
+  const liveModeRef = useRef(false);
+  const workspaceDirtyRef = useRef(new Set());
+  const workspaceSaveTimersRef = useRef(new Map());
+  const workspaceRevisionsRef = useRef(new Map());
 
   const activeSession = sessions.find((session) => session.id === activeSessionId) || sessions[0];
   const activeSessionRef = useRef(activeSession);
@@ -696,21 +772,91 @@ export default function App() {
   activeSessionIdRef.current = activeSessionId;
   activeSessionRef.current = activeSession;
   viewRef.current = view;
+  liveModeRef.current = liveMode;
 
   useEffect(() => {
-    writeStored(SESSIONS_KEY, sessions);
-  }, [sessions]);
+    let cancelled = false;
+    async function connectBackend() {
+      try {
+        await apiRequest('/health');
+        const data = await apiRequest('/bootstrap');
+        if (cancelled) return;
+        setSessions(data.sessions);
+        setAttachments(data.attachments);
+        setMemories(data.memories);
+        setPersonalization(data.personalization);
+        setActiveSessionId(data.activeSessionId || data.sessions[0]?.id);
+        setLiveMode(true);
+      } catch (error) {
+        if (error.status === 401) {
+          setAuthRequired(true);
+          setLiveMode(false);
+        }
+        // The Vite preview has no backend; keep the local demo available.
+      } finally {
+        if (!cancelled) setBackendChecked(true);
+      }
+    }
+    connectBackend();
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
   useEffect(() => {
-    if (!writeStored(ATTACHMENTS_KEY, attachments)) {
+    const handleUnauthorized = () => {
+      setAuthRequired(true);
+      setLiveMode(false);
+      setSessions(demoSessions);
+      setAttachments(demoAttachments);
+      setMemories([]);
+      setPersonalization(false);
+    };
+    window.addEventListener('lumina:unauthorized', handleUnauthorized);
+    return () => window.removeEventListener('lumina:unauthorized', handleUnauthorized);
+  }, []);
+
+  useEffect(() => {
+    if (!liveMode) return undefined;
+    let cancelled = false;
+    const refresh = async () => {
+      try {
+        const data = await apiRequest('/bootstrap');
+        if (cancelled) return;
+        setSessions((previous) => data.sessions.map((serverSession) => {
+          const prefix = `${serverSession.id}:`;
+          const hasLocalEdits = Array.from(workspaceDirtyRef.current).some((key) => key.startsWith(prefix));
+          if (!hasLocalEdits) return serverSession;
+          return previous.find((session) => session.id === serverSession.id) || serverSession;
+        }));
+        setAttachments(data.attachments);
+        setMemories(data.memories);
+        setPersonalization(data.personalization);
+      } catch {
+        // Keep the last known state during a temporary network interruption.
+      }
+    };
+    const interval = window.setInterval(refresh, 2000);
+    return () => {
+      cancelled = true;
+      window.clearInterval(interval);
+    };
+  }, [liveMode]);
+
+  useEffect(() => {
+    if (!liveMode) writeStored(SESSIONS_KEY, sessions);
+  }, [sessions, liveMode]);
+  useEffect(() => {
+    if (!liveMode && !writeStored(ATTACHMENTS_KEY, attachments)) {
       showToast('Local storage is full. Delete an attachment to free space.');
     }
-  }, [attachments]);
+  }, [attachments, liveMode]);
   useEffect(() => {
-    writeStored(MEMORIES_KEY, memories);
-  }, [memories]);
+    if (!liveMode) writeStored(MEMORIES_KEY, memories);
+  }, [memories, liveMode]);
   useEffect(() => {
-    writeStored(PERSONALIZATION_KEY, personalization);
-  }, [personalization]);
+    if (!liveMode) writeStored(PERSONALIZATION_KEY, personalization);
+  }, [personalization, liveMode]);
   useEffect(() => {
     writeStored(THEME_KEY, theme);
   }, [theme]);
@@ -728,8 +874,8 @@ export default function App() {
     return () => media.removeEventListener('change', applyTheme);
   }, [theme]);
   useEffect(() => {
-    writeStored('lumina-active-session-v1', activeSessionId);
-  }, [activeSessionId]);
+    if (!liveMode) writeStored('lumina-active-session-v1', activeSessionId);
+  }, [activeSessionId, liveMode]);
   useEffect(() => {
     if (!activeSession && sessions[0]) setActiveSessionId(sessions[0].id);
   }, [activeSession, sessions]);
@@ -763,27 +909,64 @@ export default function App() {
     toastTimerRef.current = window.setTimeout(() => setToast(null), 3600);
   }
 
-  function createSession(type = 'chat') {
-    const id = uid('session');
-    const now = Date.now();
-    const session = {
-      id,
-      title: type === 'coding' ? 'New coding workspace' : 'New chat',
-      type,
-      createdAt: now,
-      updatedAt: now,
-      messages: [],
-      pending: false,
-      notification: false,
-      workspace: type === 'coding' ? {
-        files: [
-          { name: 'main.py', content: '# Start building in this workspace\n\ndef main():\n    print("Hello from your new workspace")\n\nif __name__ == "__main__":\n    main()' },
-          { name: 'README.md', content: `# ${type === 'coding' ? 'Coding workspace' : 'Chat'}\n\nFiles in this workspace belong to this session.` },
-        ],
-      } : undefined,
-    };
-    setSessions((previous) => [session, ...previous]);
-    setActiveSessionId(id);
+  async function completeLogin() {
+    const data = await apiRequest('/bootstrap');
+    setSessions(data.sessions);
+    setAttachments(data.attachments);
+    setMemories(data.memories);
+    setPersonalization(data.personalization);
+    setActiveSessionId(data.activeSessionId || data.sessions[0]?.id);
+    setBackendChecked(true);
+    setLiveMode(true);
+    setAuthRequired(false);
+  }
+
+  async function logout() {
+    try {
+      await apiRequest('/auth/logout', { method: 'POST' });
+    } catch {
+      // Clear the local view even if the network is unavailable.
+    }
+    setAuthRequired(true);
+    setLiveMode(false);
+    setSessions(demoSessions);
+    setAttachments(demoAttachments);
+    setMemories([]);
+    setPersonalization(false);
+  }
+
+  async function createSession(type = 'chat') {
+    let session;
+    if (liveModeRef.current) {
+      try {
+        session = await apiRequest('/sessions', { method: 'POST', body: { type } });
+      } catch (error) {
+        showToast(error.message);
+        return;
+      }
+      setSessions((previous) => [session, ...previous.filter((item) => item.id !== session.id)]);
+    } else {
+      const id = uid('session');
+      const now = Date.now();
+      session = {
+        id,
+        title: type === 'coding' ? 'New coding workspace' : 'New chat',
+        type,
+        createdAt: now,
+        updatedAt: now,
+        messages: [],
+        pending: false,
+        notification: false,
+        workspace: type === 'coding' ? {
+          files: [
+            { name: 'main.py', content: '# Start building in this workspace\n\ndef main():\n    print("Hello from your new workspace")\n\nif __name__ == "__main__":\n    main()' },
+            { name: 'README.md', content: `# ${type === 'coding' ? 'Coding workspace' : 'Chat'}\n\nFiles in this workspace belong to this session.` },
+          ],
+        } : undefined,
+      };
+      setSessions((previous) => [session, ...previous]);
+    }
+    setActiveSessionId(session.id);
     setView('chat');
     setActiveTab('chat');
     setInput('');
@@ -792,6 +975,9 @@ export default function App() {
   }
 
   function selectSession(id) {
+    if (liveModeRef.current) {
+      apiRequest(`/sessions/${id}/read`, { method: 'POST' }).catch(() => {});
+    }
     setActiveSessionId(id);
     setView('chat');
     setActiveTab('chat');
@@ -800,18 +986,27 @@ export default function App() {
     setSessions((previous) => previous.map((session) => session.id === id ? { ...session, notification: false } : session));
   }
 
-  function deleteSession(id) {
+  async function deleteSession(id) {
     if (sessions.length === 1) {
       showToast('Keep at least one chat session open.');
       return;
     }
     if (!window.confirm('Delete this chat session and its local workspace?')) return;
-    const timer = timersRef.current.get(id);
-    if (timer) window.clearTimeout(timer);
-    timersRef.current.delete(id);
+    if (liveModeRef.current) {
+      try {
+        await apiRequest(`/sessions/${id}`, { method: 'DELETE' });
+      } catch (error) {
+        showToast(error.message);
+        return;
+      }
+    } else {
+      const timer = timersRef.current.get(id);
+      if (timer) window.clearTimeout(timer);
+      timersRef.current.delete(id);
+    }
     const remaining = sessions.filter((session) => session.id !== id);
     setSessions(remaining);
-    if (activeSessionId === id) setActiveSessionId(remaining[0].id);
+    if (activeSessionId === id) setActiveSessionId(remaining[0]?.id);
     showToast('Chat session deleted');
   }
 
@@ -824,6 +1019,21 @@ export default function App() {
     event.target.value = '';
     if (!files.length) return;
     const targetSessionId = activeSessionIdRef.current;
+
+    if (liveModeRef.current) {
+      const formData = new FormData();
+      formData.append('sessionId', targetSessionId);
+      files.forEach((file) => formData.append('files', file));
+      try {
+        const uploaded = await apiRequest('/attachments', { method: 'POST', formData });
+        setAttachments((previous) => [...uploaded, ...previous]);
+        if (view === 'chat') setDraftAttachments((previous) => [...previous, ...uploaded]);
+        showToast(`${uploaded.length} ${uploaded.length === 1 ? 'file' : 'files'} added to saved attachments`);
+      } catch (error) {
+        showToast(error.message);
+      }
+      return;
+    }
 
     let newAttachments;
     try {
@@ -859,9 +1069,17 @@ export default function App() {
     setDraftAttachments((previous) => previous.filter((attachment) => attachment.id !== id));
   }
 
-  function confirmDeleteAttachment() {
+  async function confirmDeleteAttachment() {
     if (!deleteTarget) return;
     const id = deleteTarget.id;
+    if (liveModeRef.current) {
+      try {
+        await apiRequest(`/attachments/${id}`, { method: 'DELETE' });
+      } catch (error) {
+        showToast(error.message);
+        return;
+      }
+    }
     setAttachments((previous) => previous.filter((attachment) => attachment.id !== id));
     setDraftAttachments((previous) => previous.filter((attachment) => attachment.id !== id));
     setMemories((previous) => previous.filter((memory) => memory.attachmentId !== id));
@@ -869,18 +1087,49 @@ export default function App() {
     showToast('Attachment and related memory deleted');
   }
 
-  function addMemory(text) {
+  async function addMemory(text) {
     if (!personalization) {
       showToast('Turn on opt-in shared memory first');
+      return;
+    }
+    if (liveModeRef.current) {
+      try {
+        const memory = await apiRequest('/memories', { method: 'POST', body: { text } });
+        setMemories((previous) => [memory, ...previous]);
+        showToast('Memory saved for later chats');
+      } catch (error) {
+        showToast(error.message);
+      }
       return;
     }
     setMemories((previous) => [{ id: uid('memory'), text, createdAt: Date.now() }, ...previous]);
     showToast('Memory saved for later chats');
   }
 
-  function deleteMemory(id) {
+  async function deleteMemory(id) {
+    if (liveModeRef.current) {
+      try {
+        await apiRequest(`/memories/${id}`, { method: 'DELETE' });
+      } catch (error) {
+        showToast(error.message);
+        return;
+      }
+    }
     setMemories((previous) => previous.filter((memory) => memory.id !== id));
     showToast('Memory deleted');
+  }
+
+  async function changePersonalization(enabled) {
+    if (liveModeRef.current) {
+      try {
+        await apiRequest('/settings', { method: 'PATCH', body: { personalization: enabled } });
+      } catch (error) {
+        showToast(error.message);
+        return;
+      }
+    }
+    setPersonalization(enabled);
+    showToast(enabled ? 'Opt-in shared memory enabled' : 'Shared memory turned off');
   }
 
   function copyText(text) {
@@ -891,10 +1140,32 @@ export default function App() {
     }
   }
 
-  function sendMessage() {
+  async function sendMessage() {
     const text = input.trim();
     if ((!text && draftAttachments.length === 0) || !activeSession || activeSession.pending) return;
     const sessionId = activeSession.id;
+    if (liveModeRef.current) {
+      const previousInput = input;
+      const previousDraft = draftAttachments;
+      setInput('');
+      setDraftAttachments([]);
+      try {
+        const updated = await apiRequest(`/sessions/${sessionId}/messages`, {
+          method: 'POST',
+          body: {
+            content: text,
+            attachmentIds: previousDraft.map((attachment) => attachment.id),
+            model,
+          },
+        });
+        setSessions((previous) => previous.map((session) => session.id === sessionId ? updated : session));
+      } catch (error) {
+        setInput(previousInput);
+        setDraftAttachments(previousDraft);
+        showToast(error.message);
+      }
+      return;
+    }
     const now = Date.now();
     const userMessage = {
       id: uid('message'),
@@ -939,8 +1210,17 @@ export default function App() {
     timersRef.current.set(sessionId, timer);
   }
 
-  function stopResponse() {
+  async function stopResponse() {
     if (!activeSession?.pending) return;
+    if (liveModeRef.current) {
+      try {
+        const updated = await apiRequest(`/sessions/${activeSession.id}/stop`, { method: 'POST' });
+        setSessions((previous) => previous.map((session) => session.id === activeSession.id ? updated : session));
+      } catch (error) {
+        showToast(error.message);
+      }
+      return;
+    }
     const timer = timersRef.current.get(activeSession.id);
     if (timer) window.clearTimeout(timer);
     timersRef.current.delete(activeSession.id);
@@ -952,18 +1232,67 @@ export default function App() {
   }
 
   function updateWorkspaceFile(fileName, content) {
-    if (!activeSession || activeSession.type !== 'coding') return;
-    setSessions((previous) => previous.map((session) => session.id === activeSession.id ? {
-      ...session,
+    const session = activeSessionRef.current;
+    if (!session || session.type !== 'coding') return;
+    const sessionId = session.id;
+    if (liveModeRef.current) {
+      const editKey = `${sessionId}:${fileName}`;
+      workspaceDirtyRef.current.add(editKey);
+      const revision = (workspaceRevisionsRef.current.get(editKey) || 0) + 1;
+      workspaceRevisionsRef.current.set(editKey, revision);
+      const previousTimer = workspaceSaveTimersRef.current.get(editKey);
+      if (previousTimer) window.clearTimeout(previousTimer);
+      const timer = window.setTimeout(async () => {
+        try {
+          await apiRequest(`/sessions/${sessionId}/workspace/files/${encodeURIComponent(fileName)}`, {
+            method: 'PATCH',
+            body: { content },
+          });
+          if (workspaceRevisionsRef.current.get(editKey) === revision) {
+            workspaceDirtyRef.current.delete(editKey);
+          }
+        } catch (error) {
+          workspaceDirtyRef.current.delete(editKey);
+          showToast(error.message);
+        } finally {
+          workspaceSaveTimersRef.current.delete(editKey);
+        }
+      }, 350);
+      workspaceSaveTimersRef.current.set(editKey, timer);
+    }
+    setSessions((previous) => previous.map((item) => item.id === sessionId ? {
+      ...item,
       workspace: {
-        ...session.workspace,
-        files: session.workspace.files.map((file) => file.name === fileName ? { ...file, content } : file),
+        ...item.workspace,
+        files: item.workspace.files.map((file) => file.name === fileName ? { ...file, content } : file),
       },
-    } : session));
+    } : item));
   }
 
-  function addWorkspaceFile() {
+  async function addWorkspaceFile() {
     if (!activeSession || activeSession.type !== 'coding') return;
+    if (liveModeRef.current) {
+      try {
+        const updated = await apiRequest(`/sessions/${activeSession.id}/workspace/files`, {
+          method: 'POST',
+          body: {},
+        });
+        const sessionId = activeSession.id;
+        setSessions((previous) => previous.map((session) => {
+          if (session.id !== sessionId) return session;
+          const prefix = `${sessionId}:`;
+          const hasLocalEdits = Array.from(workspaceDirtyRef.current).some((key) => key.startsWith(prefix));
+          if (!hasLocalEdits) return updated;
+          const localNames = new Set(session.workspace.files.map((file) => file.name));
+          const addedFiles = updated.workspace.files.filter((file) => !localNames.has(file.name));
+          return { ...session, workspace: { files: [...session.workspace.files, ...addedFiles] } };
+        }));
+        showToast('Workspace file added');
+      } catch (error) {
+        showToast(error.message);
+      }
+      return;
+    }
     const number = (activeSession.workspace?.files.length || 0) + 1;
     const name = `untitled-${number}.txt`;
     setSessions((previous) => previous.map((session) => session.id === activeSession.id ? {
@@ -976,12 +1305,39 @@ export default function App() {
     showToast(`${name} added to workspace`);
   }
 
+  async function runWorkspaceTask(fileName) {
+    const session = activeSessionRef.current;
+    if (!session || session.type !== 'coding') throw new Error('Open a coding workspace first');
+    if (!liveModeRef.current) {
+      return { output: 'Demo run finished. Connect the VPS backend for real Python execution.' };
+    }
+    const selectedFile = session.workspace?.files.find((file) => file.name === fileName);
+    if (selectedFile) {
+      const editKey = `${session.id}:${fileName}`;
+      const pendingTimer = workspaceSaveTimersRef.current.get(editKey);
+      if (pendingTimer) window.clearTimeout(pendingTimer);
+      workspaceSaveTimersRef.current.delete(editKey);
+      workspaceRevisionsRef.current.set(editKey, (workspaceRevisionsRef.current.get(editKey) || 0) + 1);
+      workspaceDirtyRef.current.delete(editKey);
+      await apiRequest(`/sessions/${session.id}/workspace/files/${encodeURIComponent(fileName)}`, {
+        method: 'PATCH',
+        body: { content: selectedFile.content },
+      });
+    }
+    return apiRequest(`/sessions/${session.id}/workspace/run`, {
+      method: 'POST',
+      body: { fileName },
+    });
+  }
+
   const filteredSessions = useMemo(() => sessions.filter((session) => {
     const lastMessage = session.messages[session.messages.length - 1]?.content || '';
     return `${session.title} ${lastMessage}`.toLowerCase().includes(search.toLowerCase());
   }), [sessions, search]);
 
   const totalAttachmentSize = attachments.reduce((total, attachment) => total + (attachment.size || 0), 0);
+
+  if (authRequired) return <LoginScreen onLogin={completeLogin} />;
 
   return (
     <div className="app-shell">
@@ -1029,7 +1385,7 @@ export default function App() {
         </div>
         <div className="sidebar-footer">
           <button type="button" className="memory-button" onClick={() => setSettingsOpen(true)}><Brain size={17} />{!collapsed && <><span>Memory & privacy</span><ShieldCheck size={15} /></>}</button>
-          <div className="user-card"><span className="user-avatar-large">U</span>{!collapsed && <><span className="user-card-copy"><strong>Your workspace</strong><small>Local demo</small></span><MoreHorizontal size={17} /></>}</div>
+          <div className="user-card"><span className="user-avatar-large">U</span>{!collapsed && <><span className="user-card-copy"><strong>Your workspace</strong><small>{liveMode ? 'VPS connected' : 'Local demo'}</small></span><MoreHorizontal size={17} /></>}</div>
         </div>
       </aside>
 
@@ -1045,12 +1401,18 @@ export default function App() {
             <button type="button" className="icon-button" onClick={() => setSettingsOpen(true)} aria-label="Open settings"><Settings size={19} /></button>
           </div>
         </header>
-        <div className="demo-banner"><span className="demo-banner-dot" /><strong>Local preview</strong><span>Responses are simulated. Connect your VPS backend for live model output.</span><button type="button" onClick={() => setSettingsOpen(true)}>Connection settings</button></div>
+        <div className={`demo-banner ${liveMode ? 'live-banner' : ''}`}><span className="demo-banner-dot" /><strong>{liveMode ? 'VPS connected' : 'Local preview'}</strong><span>{liveMode ? 'Live API connected. Model and provider credentials remain on the VPS.' : 'Responses are simulated. Connect your VPS backend for live model output.'}</span><button type="button" onClick={() => setSettingsOpen(true)}>Connection settings</button></div>
 
         {view === 'files' ? (
-          <AttachmentLibrary attachments={attachments} sessions={sessions} onDelete={setDeleteTarget} onAdd={openFilePicker} />
+          <AttachmentLibrary attachments={attachments} sessions={sessions} onDelete={setDeleteTarget} onAdd={openFilePicker} liveMode={liveMode} />
         ) : activeSession?.type === 'coding' && activeTab === 'workspace' ? (
-          <Workspace session={activeSession} onUpdateFile={updateWorkspaceFile} onAddFile={addWorkspaceFile} />
+          <Workspace
+            session={activeSession}
+            onUpdateFile={updateWorkspaceFile}
+            onAddFile={addWorkspaceFile}
+            liveMode={liveMode}
+            onRunTask={runWorkspaceTask}
+          />
         ) : (
           <section className="chat-view">
             <div className="messages-scroll">
@@ -1097,14 +1459,14 @@ export default function App() {
         )}
       </main>
 
-      <SettingsModal
-        open={settingsOpen}
+        <SettingsModal
+          liveMode={liveMode}
+          backendChecked={backendChecked}
+          onLogout={logout}
+          open={settingsOpen}
         onClose={() => setSettingsOpen(false)}
         personalization={personalization}
-        onPersonalizationChange={(enabled) => {
-          setPersonalization(enabled);
-          showToast(enabled ? 'Opt-in shared memory enabled' : 'Shared memory turned off');
-        }}
+        onPersonalizationChange={changePersonalization}
         memories={memories}
         onAddMemory={addMemory}
         onDeleteMemory={deleteMemory}
